@@ -426,7 +426,7 @@ fn authorization_fprint(
         for signal in status_stream {
             if signal
                 .args()
-                .is_ok_and(|args| tx.send(args.result).is_err())
+                .is_ok_and(|args| tx.send((args.result, args.done)).is_err())
             {
                 break;
             }
@@ -437,7 +437,7 @@ fn authorization_fprint(
     let mut attempts = 0;
 
     loop {
-        if let Ok(status) = rx.try_recv() {
+        if let Ok((status, done)) = rx.try_recv() {
             match status.as_str() {
                 "verify-match" => {
                     let _ = fprint_device.verify_stop();
@@ -467,6 +467,20 @@ fn authorization_fprint(
                 }
                 _ => send_command(stdin, ServiceMessage::Retry)?,
             };
+
+            // fprintd ends the verify session once it reports a final result
+            // (`done` is true, e.g. after verify-no-match). Without a new
+            // VerifyStart the sensor stays idle and every later finger is ignored.
+            if done {
+                let _ = fprint_device.verify_stop();
+                if fprint_device.verify_start("").is_err() {
+                    let _ = fprint_device.release();
+                    debug!("[Fingerprint] Releasing device...");
+                    return Ok(AuthorizationOutcome::FallbackToPassword(
+                        FallbackToPasswordReason::FingerprintDeviceUnavailable,
+                    ));
+                }
+            }
         };
 
         if child
